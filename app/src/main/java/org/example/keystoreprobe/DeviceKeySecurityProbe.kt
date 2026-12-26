@@ -6,9 +6,11 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import org.json.JSONObject
 import java.util.UUID
+import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
+import java.security.SecureRandom
 
 object DeviceKeySecurityProbe {
     fun run(): JSONObject {
@@ -78,11 +80,29 @@ object DeviceKeySecurityProbe {
             }
             val passed = level == "strongbox" || level == "trusted_environment"
 
+            val testPlaintext = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val encryptCipher = Cipher.getInstance("AES/GCM/NoPadding")
+            encryptCipher.init(Cipher.ENCRYPT_MODE, key)
+            val encrypted = encryptCipher.doFinal(testPlaintext)
+            val ivLength = encryptCipher.iv.size
+            val decryptCipher = Cipher.getInstance("AES/GCM/NoPadding")
+            decryptCipher.init(
+                Cipher.DECRYPT_MODE,
+                key,
+                javax.crypto.spec.GCMParameterSpec(128, encryptCipher.iv)
+            )
+            val decrypted = decryptCipher.doFinal(encrypted)
+            val roundTripPassed = testPlaintext.contentEquals(decrypted)
+
             report
                 .put("status", "COMPLETED")
                 .put("security_level", level)
                 .put("hardware_backed_policy_passed", passed)
                 .put("policy", "HARDWARE_BACKED")
+                .put("aes_gcm_round_trip_passed", roundTripPassed)
+                .put("synthetic_plaintext_bytes", testPlaintext.size)
+                .put("ciphertext_bytes", encrypted.size)
+                .put("iv_bytes", ivLength)
         } catch (e: Exception) {
             report
                 .put("status", "UNVERIFIABLE")
@@ -101,7 +121,14 @@ object DeviceKeySecurityProbe {
             } catch (_: Exception) {
                 false
             }
-            report.put("cleanup", if (removed) "removed_or_not_created" else "CLEANUP_FAILURE")
+            report.put(
+                "cleanup",
+                when {
+                    !removed -> "CLEANUP_FAILURE"
+                    generated -> "removed"
+                    else -> "not_created"
+                }
+            )
             if (!removed) {
                 report.put("status", "CLEANUP_FAILURE")
                 report.put("hardware_backed_policy_passed", false)
